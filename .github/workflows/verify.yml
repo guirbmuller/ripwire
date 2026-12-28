@@ -1,0 +1,36 @@
+name: Verify Windows skill installation
+on:
+  push:
+    branches: [checks/windows-skills]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '456b072bc09c317548711ddc0a71483628bed0f7'
+          persist-credentials: false
+      - name: Exercise both skill targets in temporary profiles
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File test/skillinstallcheck.ps1
+  bash:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '456b072bc09c317548711ddc0a71483628bed0f7'
+          persist-credentials: false
+      - name: Check the existing Bash installer with the Linux release
+        shell: bash
+        run: |
+          asset=ripwire-0.7.3-linux-x64.tar.gz
+          curl -fsSL "https://github.com/redhat-et/ripwire/releases/download/v0.7.3/$asset" -o "$RUNNER_TEMP/$asset"
+          echo "96d9d14467af645f0d1183a19b52b71292d02b59e28fbcac1cd6c508c07df14b  $RUNNER_TEMP/$asset" | sha256sum -c
+          mkdir -p build
+          tar -xzf "$RUNNER_TEMP/$asset" -C build --strip-components=1 ripwire-0.7.3-linux-x64/ripwire
+          test -x build/ripwire
+          RIPWIRE_BIN=build/ripwire bash test/skillinstallcheck.sh
