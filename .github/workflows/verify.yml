@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: '456b072bc09c317548711ddc0a71483628bed0f7'
+          ref: '02b2a7acc717e14f1975ae5b3e783d1ef7ae18be'
           persist-credentials: false
       - name: Exercise both skill targets in temporary profiles
         shell: pwsh
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: '456b072bc09c317548711ddc0a71483628bed0f7'
+          ref: '02b2a7acc717e14f1975ae5b3e783d1ef7ae18be'
           persist-credentials: false
       - name: Check the existing Bash installer with the Linux release
         shell: bash
