@@ -1,0 +1,62 @@
+name: Check Lua goto complexity
+on:
+  push:
+    branches: [checks/lua-complexity]
+permissions:
+  contents: read
+jobs:
+  metrics:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [compare, asan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '4270a94eb049ecd0132b13cd5038b8d7dbba6f06'
+          fetch-depth: 20
+          persist-credentials: false
+      - name: Prepare the compiler and check the changelog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxml2-utils ripgrep bc clang gcc-14 g++-14
+          python3 scripts/changelog_assemble.py check
+      - name: Build the modified parser
+        if: matrix.lane == 'compare'
+        run: |
+          CC=gcc-14 CXX=g++-14 cmake -S . -B build
+          cmake --build build -j 2
+      - name: Check label resolution and the quality delta
+        if: matrix.lane == 'compare'
+        run: |
+          RIPWIRE_BIN="$PWD/build/ripwire" bash test/essentialcxcheck.sh
+          ./build/ripwire . --quality-delta=f5c5bb7bc9733b372c46f2fe55a5d021d0077373..HEAD --legend=compact > "$RUNNER_TEMP/quality.xml"
+          head -c 1500 "$RUNNER_TEMP/quality.xml"
+          grep -q 'gating="0"' "$RUNNER_TEMP/quality.xml"
+      - name: Build the original parser
+        if: always() && matrix.lane == 'compare' && !cancelled()
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" f5c5bb7bc9733b372c46f2fe55a5d021d0077373
+          CC=gcc-14 CXX=g++-14 cmake -S "$RUNNER_TEMP/base" -B "$RUNNER_TEMP/build-base"
+          cmake --build "$RUNNER_TEMP/build-base" -j 2
+      - name: Reproduce the three missing Lua metrics
+        if: always() && matrix.lane == 'compare' && !cancelled()
+        run: |
+          if RIPWIRE_BIN="$RUNNER_TEMP/build-base/ripwire" bash test/essentialcxcheck.sh >"$RUNNER_TEMP/red.log" 2>&1; then exit 1; fi
+          grep -F 'FAIL  ' "$RUNNER_TEMP/red.log"
+          for pair in goto_continue:3 goto_out:3 goto_backward:2; do
+            grep -F "FAIL  ev: ${pair%:*} -> got '<absent>', want ${pair#*:}" "$RUNNER_TEMP/red.log"
+          done
+          test "$(grep -c 'FAIL  ' "$RUNNER_TEMP/red.log")" -eq 6
+      - name: Compare Lua, C, C++, Go, Rust and C sharp
+        if: always() && matrix.lane == 'compare' && !cancelled()
+        run: |
+          RIPWIRE_BIN="$PWD/build/ripwire" bash test/langidentitycheck.sh "$RUNNER_TEMP/build-base/ripwire" "$PWD/build/ripwire" --langs=lua,c,cpp,go,rs,cs --keep="$RUNNER_TEMP/identity"
+      - name: Build with sanitizers and check the fixtures
+        if: matrix.lane == 'asan'
+        run: |
+          CC=clang CXX=clang++ cmake -S . -B asan -DRIPWIRE_ASAN=ON
+          cmake --build asan -j 2
+          LSAN_OPTIONS="suppressions=$PWD/lsan_suppressions.txt" RIPWIRE_BIN="$PWD/asan/ripwire" bash test/essentialcxcheck.sh
