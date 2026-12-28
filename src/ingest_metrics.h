@@ -1960,8 +1960,9 @@ static_assert( enumCountIsExact<EvWhyTag, kEvWhyTagCount>(), "kEvWhyTagCount mus
 struct EvCtx
 {
     std::vector<CtrlNode> arena;
-    struct LabelDef     { std::uint32_t ctrl; std::string name; };            // label -> its construct's arena index
-    struct PendingJump  { std::uint32_t ctrl; std::uint8_t tag; std::string label; };   // gotos + labelled jumps, resolved post-walk
+    // A standalone label belongs to a lexical block, which need not have its own arena node.
+    struct LabelDef     { std::uint32_t ctrl; std::string name; std::uint32_t scopeStart = 0, scopeEnd = 0; };
+    struct PendingJump  { std::uint32_t ctrl; std::uint8_t tag; std::string label; std::uint32_t offset = 0; };
     std::vector<LabelDef>    labels;
     std::vector<PendingJump> pending;
     std::uint32_t            why[ kEvWhyTagCount ] = {};
@@ -2337,8 +2338,35 @@ inline std::uint32_t ev_appendCtrl( EvCtx& ctx, TSNode n, CtrlKind kind, std::ui
     return newIdx;
 }
 
-// note one visited node for ev: either it opens a control construct (-> new arena node, returned as the
-// children's ctrl) or it is a jump (-> resolve or defer). Anything else returns parentIdx unchanged.
+struct EvStandaloneLabel
+{
+    std::string_view kind;
+    const char*      nameKind;
+};
+inline constexpr EvStandaloneLabel kEvStandaloneLabels[] = {
+    { "label_statement", "identifier" },   // Lua ::name::
+};
+
+inline void ev_noteStandaloneLabel( EvCtx& ctx, TSNode n, std::string_view kind, std::uint32_t parentIdx, std::string_view src )
+{
+    for( const EvStandaloneLabel& shape : kEvStandaloneLabels )
+    {
+        if( kind != shape.kind )
+        {
+            continue;
+        }
+        const std::string_view label = ev_childText( n, src, { shape.nameKind } );
+        const TSNode block = parentOf( n );
+        if( !label.empty() && !ts_node_is_null( block ) )
+        {
+            ctx.labels.push_back( { parentIdx, std::string( label ), ts_node_start_byte( block ), ts_node_end_byte( block ) } );
+        }
+        return;
+    }
+}
+
+// note one visited node for ev: open a control construct, register a standalone label or note a jump.
+// Only opening a construct changes the arena index inherited by children.
 // Caller guarantees isNamed (anonymous keyword tokens must never look like Ruby's bare-word nodes).
 inline std::uint32_t ev_noteNode( EvCtx& ctx, TSNode n, const char* t, std::uint32_t parentIdx, Lang lang, std::string_view src )
 {
@@ -2455,7 +2483,7 @@ inline std::uint32_t ev_noteNode( EvCtx& ctx, TSNode n, const char* t, std::uint
             const std::string_view label = ev_normalizeLabel( ev_childText( n, src, { "statement_identifier", "label_name", "identifier" } ) );
             if( !label.empty() )
             {
-                ctx.pending.push_back( { parentIdx, std::uint8_t( EvWhyTag::Goto ), std::string( label ) } );
+                ctx.pending.push_back( { parentIdx, std::uint8_t( EvWhyTag::Goto ), std::string( label ), ts_node_start_byte( n ) } );
             }
         }
     }
@@ -2513,7 +2541,35 @@ inline std::uint32_t ev_noteNode( EvCtx& ctx, TSNode n, const char* t, std::uint
             noteThrow();
         }
     }
+    else
+    {
+        ev_noteStandaloneLabel( ctx, n, t, parentIdx, src );
+    }
     return parentIdx;
+}
+
+// A goto cannot enter a sibling lexical block, even when the arena represents both plain blocks
+// with the same parent. Duplicate names still use the conservative floor.
+inline const EvCtx::LabelDef* ev_findLabel( const EvCtx& ctx, const EvCtx::PendingJump& jump )
+{
+    const EvCtx::LabelDef* label = nullptr;
+    for( const EvCtx::LabelDef& def : ctx.labels )
+    {
+        if( def.name != jump.label )
+        {
+            continue;
+        }
+        if( label != nullptr )
+        {
+            return nullptr;
+        }
+        label = &def;
+    }
+    if( label != nullptr && label->scopeEnd != 0 && ( jump.offset < label->scopeStart || jump.offset >= label->scopeEnd ) )
+    {
+        return nullptr;
+    }
+    return label;
 }
 
 // post-walk finalization: resolve the label-addressed jumps (a label can sit AFTER its goto), run the
@@ -2524,21 +2580,12 @@ inline void ev_finalize( EvCtx& ctx, std::uint32_t& evOut, std::array<std::uint8
     //    ancestor check. A label that is missing, duplicated, or across a closure boundary marks NOTHING.
     for( const EvCtx::PendingJump& jump : ctx.pending )
     {
-        std::uint32_t labelCtrl = kNoCtrl;
-        bool          found = false, duplicated = false;
-        for( const EvCtx::LabelDef& def : ctx.labels )
-        {
-            if( def.name == jump.label )
-            {
-                duplicated = found;
-                labelCtrl  = def.ctrl;
-                found      = true;
-            }
-        }
-        if( !found || duplicated )
+        const EvCtx::LabelDef* labelDef = ev_findLabel( ctx, jump );
+        if( labelDef == nullptr )
         {
             continue;
         }
+        const std::uint32_t labelCtrl = labelDef->ctrl;
         if( EvWhyTag( jump.tag ) == EvWhyTag::LabelledJump )
         {
             // the labelled construct must be an ANCESTOR reached without crossing a closure boundary

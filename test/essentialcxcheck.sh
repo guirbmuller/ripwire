@@ -88,6 +88,7 @@ command -v python3  >/dev/null 2>&1 || { echo "python3 required"; exit 2; }
 echo "essentialcxcheck: BIN=$BIN  TMP=$TMP"
 
 CPPDIR="$TMP/cpp";   mkdir -p "$CPPDIR"
+CDIR="$TMP/c";       mkdir -p "$CDIR"
 PYDIR="$TMP/py";     mkdir -p "$PYDIR"
 RSDIR="$TMP/rs";     mkdir -p "$RSDIR"
 SWDIR="$TMP/swift";  mkdir -p "$SWDIR"
@@ -579,13 +580,98 @@ function M.goto_continue(xs)
   end
 end
 
+function M.goto_out(xs)
+  for i = 1, #xs do
+    if xs[i] then goto done end
+  end
+  print("none")
+  ::done::
+  return 1
+end
+
+function M.goto_backward(n)
+  ::top::
+  n = n - 1
+  if n > 0 then goto top end
+end
+
+function M.label_only(xs)
+  for i = 1, #xs do
+    if xs[i] then print(i) end
+    ::unused::
+  end
+end
+
+function M.goto_missing(xs)
+  for i = 1, #xs do
+    if xs[i] then goto missing end
+  end
+end
+
+function M.goto_duplicate(xs)
+  for i = 1, #xs do
+    if xs[i] then goto continue end
+    ::continue::
+  end
+  for i = 1, #xs do
+    if xs[i] then goto continue end
+    ::continue::
+  end
+end
+
+function M.goto_sibling(xs)
+  do
+    if xs[1] then goto sibling end
+  end
+  do
+    ::sibling::
+    print(xs[1])
+  end
+end
+
+function M.goto_closure(xs)
+  local f = function()
+    if xs[1] then goto outer end
+  end
+  ::outer::
+  f()
+end
+
 return M
+EOF
+
+# C twins pin the same control-flow shapes with wrapping labels.
+cat >"$CDIR/ev.c" <<'EOF'
+void goto_continue(const int *xs, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (xs[i]) goto again;
+        again:;
+    }
+}
+
+int goto_out(const int *xs, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (xs[i]) goto done;
+    }
+done:
+    return 1;
+}
+
+void goto_backward(int n)
+{
+top:
+    n--;
+    if (n > 0) goto top;
+}
 EOF
 
 xml(){  "$BIN" "$1" --metrics --no-cache 2>/dev/null; }
 json_map(){ "$BIN" "$1" --metrics --json --no-cache 2>/dev/null; }
 
 CPPXML="$(   xml "$CPPDIR" )"
+CXML="$(     xml "$CDIR" )" || { echo "essentialcxcheck: C twins could not be indexed"; exit 1; }
 PYXML="$(    xml "$PYDIR" )"
 RSXML="$(    xml "$RSDIR" )"
 SWXML="$(    xml "$SWDIR" )"
@@ -594,7 +680,7 @@ JSXML="$(    xml "$JSDIR" )"
 JAVAXML="$(  xml "$JAVADIR" )"
 RBXML="$(    xml "$RBDIR" )"
 CSXML="$(    xml "$CSDIR" )"
-LUAXML="$(   xml "$LUADIR" )"
+LUAXML="$(   xml "$LUADIR" )" || { echo "essentialcxcheck: Lua fixtures could not be indexed"; exit 1; }
 
 # row_of <xml> <name>  → the <s …> row for that symbol; attr_of <row> <attr> → value or "" when absent
 row_of(){ printf '%s' "$1" | tr '>' '\n' | grep "n=\"$2\"" | head -1; }
@@ -613,12 +699,14 @@ for spec in \
     "JS:jsLabelled" "JS:jsGenerator" "JS:jsArrowContained" \
     "JAVA:javaLabelled" "JAVA:enhancedBreak" "RB:redo_loop" "RB:next_block" "CS:GotoCase" "CS:DefaultGotoCase" "CS:YieldNotCounted" \
     "LUA:while_alone" "LUA:repeat_alone" "LUA:repeat_in_if" "LUA:scope_block" \
-    "LUA:scope_in_if" "LUA:no_jumps" "LUA:goto_continue"; do
+    "LUA:scope_in_if" "LUA:no_jumps" "LUA:goto_continue" "LUA:goto_out" "LUA:goto_backward" \
+    "LUA:label_only" "LUA:goto_missing" "LUA:goto_duplicate" "LUA:goto_sibling" "LUA:goto_closure" \
+    "C:goto_continue" "C:goto_out" "C:goto_backward"; do
     lang="${spec%%:*}"; sym="${spec#*:}"
     case "$lang" in
         CPP) doc="$CPPXML" ;; PY) doc="$PYXML" ;; RS) doc="$RSXML" ;; SW) doc="$SWXML" ;;
         GO) doc="$GOXML" ;; JS) doc="$JSXML" ;; JAVA) doc="$JAVAXML" ;; RB) doc="$RBXML" ;; CS) doc="$CSXML" ;;
-        LUA) doc="$LUAXML" ;;
+        LUA) doc="$LUAXML" ;; C) doc="$CXML" ;;
     esac
     if [ -n "$( row_of "$doc" "$sym" )" ]; then
         ok "presence: $sym ($lang) is in the map"
@@ -801,13 +889,25 @@ check_ev "$LUAXML" repeat_in_if         5 "loop-escape:1"
 check_ev "$LUAXML" scope_block          3 "loop-escape:1"
 check_ev "$LUAXML" scope_in_if          3 "loop-escape:1"
 check_ev "$LUAXML" no_jumps             -
-# Known gap (#875): standalone Lua labels are unresolved — a disclosed floor (under-count, never over-count).
-check_ev "$LUAXML" goto_continue        -
-if printf '%s' "$( attr_of "$( row_of "$LUAXML" goto_continue )" ev_why )" | grep -q 'goto'; then
-    no "Lua goto floor: unresolved standalone label contributed a goto tag"
-else
-    ok "Lua goto floor: unresolved standalone label contributes no goto tag"
-fi
+# A backward edge enclosing an if keeps that decision, as in the C twin.
+for doc in "$LUAXML" "$CXML"; do
+    check_ev "$doc" goto_continue 3 "goto:1"
+    check_ev "$doc" goto_out      3 "goto:1"
+    check_ev "$doc" goto_backward 2 "goto:1"
+done
+for sym in goto_continue goto_out; do
+    row="$( row_of "$LUAXML" "$sym" )"
+    if [ "$( attr_of "$row" cx )" = 3 ] && [ "$( attr_of "$row" ccx )" = 3 ]; then
+        ok "Lua goto: $sym keeps cx=3 and ccx=3"
+    else
+        no "Lua goto: $sym changed cx or ccx"
+    fi
+done
+check_ev "$LUAXML" label_only     -
+check_ev "$LUAXML" goto_missing   -
+check_ev "$LUAXML" goto_duplicate -   # duplicate names in separate blocks remain an under-count
+check_ev "$LUAXML" goto_sibling   -
+check_ev "$LUAXML" goto_closure   -
 
 # ══ 8. HYGIENE — determinism, well-formedness, order independence ════════════════════════════════════
 A="$( xml "$CPPDIR" )"; B="$( xml "$CPPDIR" )"

@@ -736,8 +736,8 @@ struct LangFacts
     /// numeric level count, `exit` and `trap` are process-level, and function boundaries are weak — not worth a wrong number). PHP is
     /// out for the language-port round's own reason and it is a DISCLOSED NON-GOAL, not an oversight: ev's per-construct weights
     /// must mirror isDecisionType exactly (the ev <= cx containment depends on it), and PHP's exit vocabulary was not measured
-    /// in that round — `goto`, `exit`/`die` as expression-position process exits and `match` arms. Lua is covered, with standalone
-    /// goto labels unresolved (a floor, pinned by essentialcxcheck). Kotlin is excluded for the SAME reason: its decision vocabulary — `when` (pattern-match, not a
+    /// in that round — `goto`, `exit`/`die` as expression-position process exits and `match` arms. Lua is covered, with duplicate
+    /// goto labels left unresolved (essentialcxcheck). Kotlin is excluded for the SAME reason: its decision vocabulary — `when` (pattern-match, not a
     /// switch), the elvis operator `?:`, `!!` non-null assertion as an implicit-throw exit, and `suspend`-function early-return/
     /// cancellation shapes — is not yet checked against isDecisionType, so ev would either double-count `when` arms against `if`-chain
     /// weights or silently omit the elvis/`!!` exits, either way an unmeasured number presented as measured. cx/ccx/nest ARE emitted for
