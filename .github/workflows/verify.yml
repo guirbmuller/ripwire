@@ -1,0 +1,46 @@
+name: Check deterministic output and the complete Linux gate suite
+on:
+  push:
+    branches: [checks/lua-full-suite]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '4270a94eb049ecd0132b13cd5038b8d7dbba6f06'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxml2-utils ripgrep bc clang gcc-14 g++-14 poppler-utils
+      - name: Build
+        run: |
+          cmake -S . -B build
+          cmake --build build -j 3
+      - name: Check byte identity across three pairs and validate the XML
+        run: |
+          for n in 1 2 3; do
+            ./build/ripwire test/fixture --no-cache > "$RUNNER_TEMP/a"
+            ./build/ripwire test/fixture > "$RUNNER_TEMP/b"
+            ./build/ripwire test/fixture > "$RUNNER_TEMP/c"
+            cmp "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+            cmp "$RUNNER_TEMP/a" "$RUNNER_TEMP/c"
+            xmllint --noout "$RUNNER_TEMP/c"
+          done
+      - name: Stage a comparison binary
+        run: |
+          export RIPWIRE_HEADBIN_BUILD_LOG="$RUNNER_TEMP/headbin-build.log"
+          . test/lib/headbinlib.sh
+          hb="$( ripwire_head_binary "$PWD" "$RUNNER_TEMP" )"
+          ripwire_headbin_verify "$hb" "$( git rev-parse HEAD )"
+          echo "RIPWIRE_HEADBIN=$hb" >> "$GITHUB_ENV"
+      - name: Run all the gates
+        run: python3 test/pargates.py . ./build/ripwire -j 6 --budget-scale 4 --alone-retry
